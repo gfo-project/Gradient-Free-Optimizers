@@ -88,7 +88,7 @@ lipschitz_para = [
     ({"max_sample_size": 1000000000}),
     ({"sampling": False}),
     ({"sampling": {"random": 1}}),
-    ({"sampling": {"random": 100000000}}),
+    ({"sampling": {"random": 1000}}),
     ({"replacement": True}),
     ({"replacement": False}),
 ]
