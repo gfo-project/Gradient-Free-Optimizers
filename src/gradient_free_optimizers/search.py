@@ -18,7 +18,6 @@ from ._memory import CachedObjectiveAdapter
 from ._objective_adapter import ObjectiveAdapter
 from ._print_info import print_summary
 from ._progress_bar import ProgressBarLVL0, ProgressBarLVL1
-from ._result import unpack_objective_result
 from ._results_manager import ResultsManager
 from ._search_statistics import SearchStatistics
 from ._stopping_conditions import OptimizationStopper
@@ -93,12 +92,17 @@ class Search(DistributedSearch, TimesTracker, SearchStatistics):
         self._tracker: SearchTracker | None = None
         self.__data: DataAccessor | None = None
 
+    def _to_optimizer_score(self, score: float) -> float:
+        if getattr(self, "optimum", "maximum") == "minimum":
+            return -score
+        return score
+
     @TimesTracker.iter_time
     def _initialization(self):
         init_pos = self._init_pos()
 
         score_new = self._evaluate_position(init_pos)
-        self._evaluate_init(score_new)
+        self._evaluate_init(self._to_optimizer_score(score_new))
 
         self.pos_l.append(init_pos)
         self.score_l.append(score_new)
@@ -114,7 +118,7 @@ class Search(DistributedSearch, TimesTracker, SearchStatistics):
         pos_new = self._iterate()
 
         score_new = self._evaluate_position(pos_new)
-        self._evaluate(score_new)
+        self._evaluate(self._to_optimizer_score(score_new))
 
         self.pos_l.append(pos_new)
         self.score_l.append(score_new)
@@ -359,10 +363,11 @@ class Search(DistributedSearch, TimesTracker, SearchStatistics):
         nth_trial = 0
 
         # Initialization phase (always serial, even in distributed mode)
+        fallback_score = math.inf if self.optimum == "minimum" else -math.inf
         while nth_trial < self.n_inits_norm and nth_trial < n_iter:
             self._search_step(nth_trial)
 
-            current_score = self.score_l[-1] if self.score_l else -math.inf
+            current_score = self.score_l[-1] if self.score_l else fallback_score
             self.stopper.update(current_score, self.p_bar.score_best, nth_trial)
 
             if self._callbacks:
@@ -444,17 +449,7 @@ class Search(DistributedSearch, TimesTracker, SearchStatistics):
         if catch:
             objective_function = wrap_with_catch(objective_function, catch)
 
-        if getattr(self, "optimum", "maximum") == "minimum":
-            _obj = objective_function
-
-            def _negate(params):
-                out = _obj(params)
-                score, metrics = unpack_objective_result(out)
-                return (-score, metrics)
-
-            self.objective_function = _negate
-        else:
-            self.objective_function = objective_function
+        self.objective_function = objective_function
         self.n_iter = n_iter
         self.max_time = max_time
         self.max_score = max_score
@@ -466,7 +461,8 @@ class Search(DistributedSearch, TimesTracker, SearchStatistics):
         self._iter = 0
         self._last_metrics: dict = {}
 
-        self._tracker = SearchTracker(self.conv)
+        optimum = getattr(self, "optimum", "maximum")
+        self._tracker = SearchTracker(self.conv, optimum=optimum)
         self._tracker.optimizer_name = self.__class__.__name__
         self._tracker.objective_name = getattr(
             objective_function, "__name__", str(objective_function)
@@ -496,15 +492,16 @@ class Search(DistributedSearch, TimesTracker, SearchStatistics):
             max_time=max_time,
             max_score=max_score,
             early_stopping=early_stopping,
+            optimum=optimum,
         )
 
         if "progress_bar" in self.verbosity:
             self.p_bar = ProgressBarLVL1(
-                self.nth_process, self.n_iter, self.objective_function
+                self.nth_process, self.n_iter, self.objective_function, optimum=optimum
             )
         else:
             self.p_bar = ProgressBarLVL0(
-                self.nth_process, self.n_iter, self.objective_function
+                self.nth_process, self.n_iter, self.objective_function, optimum=optimum
             )
 
         if isinstance(memory, BaseStorage):

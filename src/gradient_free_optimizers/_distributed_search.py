@@ -110,11 +110,8 @@ class DistributedSearch:
         return scores, metrics, uncached
 
     def _process_raw_result(self, raw):
-        """Unpack a worker return value and negate if minimizing."""
-        score, metrics = unpack_objective_result(raw)
-        if self.optimum == "minimum":
-            score = -score
-        return score, metrics
+        """Unpack a worker return value."""
+        return unpack_objective_result(raw)
 
     def _pos_to_params(self, pos):
         """Convert a position array to a parameter dictionary."""
@@ -176,7 +173,12 @@ class DistributedSearch:
         Returns True if the search should stop.
         """
         if not self._is_distributed:
-            current_score = self.score_l[-1] if self.score_l else -math.inf
+            fallback_score = (
+                math.inf
+                if getattr(self, "optimum", "maximum") == "minimum"
+                else -math.inf
+            )
+            current_score = self.score_l[-1] if self.score_l else fallback_score
             self.stopper.update(current_score, self.p_bar.score_best, n_evaluated - 1)
 
         if self.stopper.should_stop():
@@ -230,7 +232,7 @@ class DistributedSearch:
         else:
             per_eval_time = 0
 
-        self._evaluate_batch(positions, scores)
+        self._evaluate_batch(positions, [self._to_optimizer_score(s) for s in scores])
 
         per_iter_time = (time.time() - t_batch_start) / n_positions
         self._track_batch(
@@ -273,7 +275,9 @@ class DistributedSearch:
             if self._storage is not None:
                 cached = self._storage.get(tuple(pos))
                 if cached is not None:
-                    self._evaluate_batch([pos], [cached.score])
+                    self._evaluate_batch(
+                        [pos], [self._to_optimizer_score(cached.score)]
+                    )
                     self._track_evaluation(pos, cached.score, metrics=cached.metrics)
                     n_evaluated += 1
                     return 1
@@ -297,7 +301,7 @@ class DistributedSearch:
             self._store_in_storage(pos, score, metrics)
 
             self.nth_iter = n_evaluated
-            self._evaluate_batch([pos], [score])
+            self._evaluate_batch([pos], [self._to_optimizer_score(score)])
             iter_time = time.time() - t_iter
             self._track_evaluation(pos, score, iter_time, iter_time, metrics=metrics)
             n_evaluated += 1
@@ -359,7 +363,9 @@ class DistributedSearch:
             else:
                 per_eval_time = 0
 
-            self._evaluate_batch(positions, scores)
+            self._evaluate_batch(
+                positions, [self._to_optimizer_score(s) for s in scores]
+            )
 
             per_iter_time = (time.time() - t_batch_start) / n_positions
             self._track_batch(

@@ -57,9 +57,10 @@ class SimpleProgressBar:
 
 
 class ProgressBarBase:
-    def __init__(self, nth_process, n_iter, objective_function):
+    def __init__(self, nth_process, n_iter, objective_function, optimum="maximum"):
+        self._minimize = optimum == "minimum"
         self.pos_best = None
-        self._score_best = -math.inf
+        self._score_best = math.inf if self._minimize else -math.inf
         self.score_best_list = []
 
         self.convergence_data = []
@@ -70,6 +71,13 @@ class ProgressBarBase:
         self.objective_function = objective_function
 
         self.n_iter_current = 0
+
+    def _is_better(self, score_new):
+        if math.isinf(score_new) or math.isnan(score_new):
+            return False
+        if self._minimize:
+            return score_new < self.score_best
+        return score_new > self.score_best
 
     @property
     def score_best(self):
@@ -90,7 +98,7 @@ class ProgressBarBase:
         self._best_since_iter = nth_iter
 
     def _new2best(self, score_new, pos_new, nth_iter):
-        if score_new > self.score_best:
+        if self._is_better(score_new):
             self.score_best = score_new
             self.pos_best = pos_new
 
@@ -98,8 +106,8 @@ class ProgressBarBase:
 
 
 class ProgressBarLVL0(ProgressBarBase):
-    def __init__(self, nth_process, n_iter, objective_function):
-        super().__init__(nth_process, n_iter, objective_function)
+    def __init__(self, nth_process, n_iter, objective_function, optimum="maximum"):
+        super().__init__(nth_process, n_iter, objective_function, optimum=optimum)
 
     def update(self, score_new, pos_new, nth_iter):
         self.n_iter_current = nth_iter
@@ -110,8 +118,8 @@ class ProgressBarLVL0(ProgressBarBase):
 
 
 class ProgressBarLVL1(ProgressBarBase):
-    def __init__(self, nth_process, n_iter, objective_function):
-        super().__init__(nth_process, n_iter, objective_function)
+    def __init__(self, nth_process, n_iter, objective_function, optimum="maximum"):
+        super().__init__(nth_process, n_iter, objective_function, optimum=optimum)
         progress_bar_class = tqdm if TQDM_AVAILABLE else SimpleProgressBar
         self._tqdm = progress_bar_class(
             **self._tqdm_dict(nth_process, n_iter, objective_function)
@@ -120,7 +128,7 @@ class ProgressBarLVL1(ProgressBarBase):
     def update(self, score_new, pos_new, nth_iter):
         self.n_iter_current = nth_iter
 
-        if score_new > self.score_best:
+        if self._is_better(score_new):
             self.best_since_iter = nth_iter
 
             self._tqdm.set_postfix(
