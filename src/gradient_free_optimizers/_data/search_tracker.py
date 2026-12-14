@@ -15,14 +15,15 @@ class SearchTracker:
     Read by DataAccessor (opt._data, internal) after the search.
     """
 
-    def __init__(self, converter: Converter):
+    def __init__(self, converter: Converter, optimum: str = "maximum"):
         self._converter = converter
+        self._minimize: bool = optimum == "minimum"
 
         self._positions: list[tuple[int, ...]] = []
         self._scores: list[float] = []
         self._metrics: list[dict[str, Any]] = []
 
-        self._best_score: float = -math.inf
+        self._best_score: float = math.inf if self._minimize else -math.inf
         self._best_iteration: int = -1
         self.convergence: list[float] = []
         self.improvement_iterations: list[int] = []
@@ -51,10 +52,14 @@ class SearchTracker:
         else:
             self.n_iter += 1
 
-        if score > self._best_score and not (math.isinf(score) or math.isnan(score)):
-            self._best_score = score
-            self._best_iteration = self.n_total - 1
-            self.improvement_iterations.append(self._best_iteration)
+        if not (math.isinf(score) or math.isnan(score)):
+            is_better = (
+                score < self._best_score if self._minimize else score > self._best_score
+            )
+            if is_better:
+                self._best_score = score
+                self._best_iteration = self.n_total - 1
+                self.improvement_iterations.append(self._best_iteration)
 
         self.convergence.append(self._best_score)
 

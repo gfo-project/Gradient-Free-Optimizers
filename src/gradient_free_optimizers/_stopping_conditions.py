@@ -6,6 +6,20 @@ from dataclasses import dataclass
 from typing import Any
 
 
+def _best_finite(scores: list[float], minimize: bool) -> tuple[int, float] | None:
+    best_idx = -1
+    best_val = math.inf if minimize else -math.inf
+    for idx, score in enumerate(scores):
+        if math.isinf(score) or math.isnan(score):
+            continue
+        if score < best_val if minimize else score > best_val:
+            best_val = score
+            best_idx = idx
+    if best_idx < 0:
+        return None
+    return best_idx, best_val
+
+
 @dataclass
 class StoppingContext:
     """
@@ -19,6 +33,7 @@ class StoppingContext:
     score_history: list[float]
     start_time: float
     current_time: float
+    minimize: bool = False
 
     @property
     def elapsed_time(self) -> float:
@@ -31,9 +46,10 @@ class StoppingContext:
         if not self.score_history:
             return 0
 
-        # Find index of maximum score
-        max_score = max(self.score_history)
-        best_score_idx = self.score_history.index(max_score)
+        best = _best_finite(self.score_history, self.minimize)
+        if best is None:
+            return len(self.score_history) - 1
+        best_score_idx, _ = best
         return len(self.score_history) - best_score_idx - 1
 
 
@@ -107,27 +123,42 @@ class ScoreExceededCondition(StoppingCondition):
         self.max_score = max_score
 
     def should_stop(self, context: StoppingContext) -> bool:
-        if self.max_score is None:
+        if (
+            self.max_score is None
+            or math.isinf(context.score_best)
+            or math.isnan(context.score_best)
+        ):
             return False
 
-        if context.score_best >= self.max_score:
+        reached = (
+            context.score_best <= self.max_score
+            if context.minimize
+            else context.score_best >= self.max_score
+        )
+        if reached:
+            op = "<=" if context.minimize else ">="
             self.triggered = True
             self.trigger_reason = (
                 f"Target score reached: "
-                f"{context.score_best:.6f} >= {self.max_score:.6f}"
+                f"{context.score_best:.6f} {op} {self.max_score:.6f}"
             )
             self.logger.info(self.trigger_reason)
             return True
         return False
 
     def get_debug_info(self, context: StoppingContext) -> dict[str, Any]:
+        score_gap = None
+        if self.max_score is not None:
+            score_gap = (
+                context.score_best - self.max_score
+                if context.minimize
+                else self.max_score - context.score_best
+            )
         return {
             "condition": self.name,
             "max_score": self.max_score,
             "current_best_score": context.score_best,
-            "score_gap": (
-                self.max_score - context.score_best if self.max_score else None
-            ),
+            "score_gap": score_gap,
             "triggered": self.triggered,
             "reason": self.trigger_reason,
         }
@@ -163,15 +194,16 @@ class NoImprovementCondition(StoppingCondition):
         first_n = len(context.score_history) - self.n_iter_no_change
         scores_before = context.score_history[:first_n]
 
-        if not scores_before:
+        best_before = _best_finite(scores_before, context.minimize)
+        current_best = context.score_best
+        if best_before is None or math.isinf(current_best) or math.isnan(current_best):
             return False
 
-        max_score_before = max(scores_before)
-        current_best = context.score_best
+        _, best_score_before = best_before
 
         # Absolute tolerance check
         if self.tol_abs is not None:
-            improvement = abs(current_best - max_score_before)
+            improvement = abs(current_best - best_score_before)
             if improvement < self.tol_abs:
                 self.triggered = True
                 self.trigger_reason = (
@@ -182,10 +214,13 @@ class NoImprovementCondition(StoppingCondition):
                 return True
 
         # Relative tolerance check
-        if self.tol_rel is not None and max_score_before != 0:
-            improvement_pct = (
-                (current_best - max_score_before) / abs(max_score_before)
-            ) * 100
+        if self.tol_rel is not None and best_score_before != 0:
+            raw_improvement = (
+                best_score_before - current_best
+                if context.minimize
+                else current_best - best_score_before
+            )
+            improvement_pct = (raw_improvement / abs(best_score_before)) * 100
             if improvement_pct < self.tol_rel:
                 self.triggered = True
                 self.trigger_reason = (
@@ -213,13 +248,22 @@ class NoImprovementCondition(StoppingCondition):
         if len(context.score_history) > self.n_iter_no_change:
             first_n = len(context.score_history) - self.n_iter_no_change
             scores_before = context.score_history[:first_n]
-            if scores_before:
-                max_score_before = max(scores_before)
-                improvement = context.score_best - max_score_before
+            best_before = _best_finite(scores_before, context.minimize)
+            if (
+                best_before is not None
+                and not math.isinf(context.score_best)
+                and not math.isnan(context.score_best)
+            ):
+                _, best_score_before = best_before
+                improvement = (
+                    best_score_before - context.score_best
+                    if context.minimize
+                    else context.score_best - best_score_before
+                )
                 debug_info["improvement_abs"] = improvement
-                if max_score_before != 0:
+                if best_score_before != 0:
                     debug_info["improvement_rel_pct"] = (
-                        improvement / abs(max_score_before)
+                        improvement / abs(best_score_before)
                     ) * 100
 
         return debug_info
@@ -271,11 +315,13 @@ class OptimizationStopper:
         max_time: float | None = None,
         max_score: float | None = None,
         early_stopping: dict[str, Any] | None = None,
+        optimum: str = "maximum",
     ):
         self.start_time = start_time
+        self._minimize = optimum == "minimum"
         self.conditions: list[StoppingCondition] = []
         self.score_history: list[float] = []
-        self.score_best = -math.inf
+        self.score_best = math.inf if self._minimize else -math.inf
         self.iteration = 0
         self.logger = logging.getLogger(f"{__name__}.OptimizationStopper")
 
@@ -305,31 +351,25 @@ class OptimizationStopper:
         self.score_best = score_best
         self.iteration = iteration
 
-    def should_stop(self) -> bool:
-        """Check if optimization should stop."""
-        context = StoppingContext(
+    def _build_context(self) -> StoppingContext:
+        fallback = math.inf if self._minimize else -math.inf
+        return StoppingContext(
             iteration=self.iteration,
-            score_current=self.score_history[-1] if self.score_history else -math.inf,
+            score_current=self.score_history[-1] if self.score_history else fallback,
             score_best=self.score_best,
             score_history=self.score_history,
             start_time=self.start_time,
             current_time=time.time(),
+            minimize=self._minimize,
         )
 
-        return self.composite_condition.should_stop(context)
+    def should_stop(self) -> bool:
+        """Check if optimization should stop."""
+        return self.composite_condition.should_stop(self._build_context())
 
     def get_debug_info(self) -> dict[str, Any]:
         """Get comprehensive debugging information about stopping conditions."""
-        context = StoppingContext(
-            iteration=self.iteration,
-            score_current=self.score_history[-1] if self.score_history else -math.inf,
-            score_best=self.score_best,
-            score_history=self.score_history,
-            start_time=self.start_time,
-            current_time=time.time(),
-        )
-
-        return self.composite_condition.get_debug_info(context)
+        return self.composite_condition.get_debug_info(self._build_context())
 
     def get_stop_reason(self) -> str:
         """Get a human-readable reason for why optimization stopped."""
