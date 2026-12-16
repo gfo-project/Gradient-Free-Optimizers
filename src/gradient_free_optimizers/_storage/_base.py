@@ -24,7 +24,8 @@ class BaseStorage(ABC):
     parameter of :meth:`~gradient_free_optimizers.search.Search.search`
     to control where evaluation results are cached.
 
-    Keys are position tuples (integer indices into the search space).
+    Keys are position tuples: integer indices for discrete and categorical
+    dimensions, raw float values for continuous dimensions.
     Values are :class:`~gradient_free_optimizers._result.Result` objects.
 
     Parameters

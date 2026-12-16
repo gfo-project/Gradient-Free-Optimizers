@@ -29,7 +29,9 @@ class SQLiteStorage(BaseStorage):
     evaluation results in a single ``evaluations`` table. Uses WAL
     journal mode for concurrent read access from multiple processes.
 
-    Position keys are stored as JSON-encoded strings (arrays of integers).
+    Position keys are stored as JSON-encoded arrays. Integral coordinates
+    (discrete and categorical indices) are written as integers, continuous
+    coordinates keep their full float value.
     Metrics dicts are stored as JSON text.
 
     Parameters
@@ -70,9 +72,21 @@ class SQLiteStorage(BaseStorage):
         )
         self._conn.commit()
 
+    @staticmethod
+    def _encode_coordinate(value) -> int | float:
+        # Positions hold indices for discrete/categorical dimensions but raw
+        # floats for continuous and distribution dimensions. Integral values
+        # are stored as ints so keys stay identical to those written by
+        # earlier versions (and to index positions that arrive as 3.0
+        # instead of 3). Everything else keeps its full float value; casting
+        # it to int would map distinct continuous points onto the same key.
+        value = float(value)
+        if value.is_integer():
+            return int(value)
+        return value
+
     def _key_to_str(self, key: tuple) -> str:
-        # Convert numpy integers to Python ints for JSON serialization
-        return json.dumps([int(k) for k in key])
+        return json.dumps([self._encode_coordinate(k) for k in key])
 
     def _str_to_key(self, s: str) -> tuple:
         return tuple(json.loads(s))
