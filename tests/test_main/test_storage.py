@@ -140,6 +140,76 @@ class TestSQLiteStorage:
             assert cached_after_second >= cached_after_first
             storage.close()
 
+    def test_continuous_keys_do_not_collide(self):
+        """Distinct float positions must map to distinct cache entries."""
+        ss = SQLiteStorage(":memory:")
+        ss.put((0.3, 1.25), Result(1.0, {}))
+        ss.put((0.7, 1.75), Result(2.0, {}))
+        ss.put((-0.3, 1.25), Result(3.0, {}))
+
+        assert len(ss) == 3
+        assert ss.get((0.3, 1.25)).score == 1.0
+        assert ss.get((0.7, 1.75)).score == 2.0
+        assert ss.get((-0.3, 1.25)).score == 3.0
+        assert not ss.contains((0.0, 1.0))
+        ss.close()
+
+    def test_continuous_keys_roundtrip_exactly(self):
+        value = 0.1 + 0.2
+        ss = SQLiteStorage(":memory:")
+        ss.put((value, np.float64(-4.123456789012345)), Result(1.0, {}))
+
+        (key, _), *_ = list(ss.items())
+        assert key == (value, -4.123456789012345)
+        assert ss.contains((np.float64(value), -4.123456789012345))
+        ss.close()
+
+    def test_integral_keys_match_existing_databases(self):
+        """Index positions keep the key format written by earlier versions."""
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "legacy.db")
+            ss = SQLiteStorage(path)
+            ss._conn.execute(
+                "INSERT INTO evaluations (position_key, score, metrics) "
+                "VALUES ('[3, 2]', 0.5, '{}')"
+            )
+            ss._conn.commit()
+
+            # Optimizers hand over index positions as ints or as floats.
+            assert ss.get((3, 2)).score == 0.5
+            assert ss.get((np.int64(3), np.int64(2))).score == 0.5
+            assert ss.get((3.0, 2.0)).score == 0.5
+
+            ss.put((np.float64(3.0), 2), Result(0.9, {}))
+            assert len(ss) == 1
+            assert ss.get((3, 2)).score == 0.9
+            ss.close()
+
+    @pytest.mark.parametrize(
+        "search_space_cont",
+        [
+            {"x": (-5.0, 5.0)},
+            {"x": (-5.0, 5.0), "y": np.arange(-3, 4)},
+        ],
+    )
+    def test_continuous_search_returns_true_scores(self, search_space_cont):
+        """Cached scores must belong to the position they are returned for."""
+        calls = []
+
+        def objective_cont(para):
+            calls.append(para["x"])
+            return -(para["x"] ** 2)
+
+        storage = SQLiteStorage(":memory:")
+        opt = RandomSearchOptimizer(search_space_cont, random_state=1)
+        opt.search(objective_cont, n_iter=50, memory=storage, verbosity=False)
+
+        expected = -(opt.search_data["x"] ** 2)
+        np.testing.assert_allclose(opt.search_data["score"], expected)
+        assert len(calls) == 50
+        assert len(storage) == 50
+        storage.close()
+
 
 class TestMemoryParameterTypes:
     def test_memory_true(self):
